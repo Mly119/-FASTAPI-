@@ -1,22 +1,23 @@
 # 本地大模型问答服务
 
-用 FastAPI 给本地 Ollama 模型做一个 HTTP 服务入口：浏览器提问，FastAPI 转发给本机 Ollama，qwen3:8b 在显卡上生成回答后原路返回。全程不联网、不花 API 费用。
+用 FastAPI 给本地 Ollama 模型做一个 HTTP 服务入口：浏览器提问，FastAPI 转发给本机 Ollama，qwen3:8b 在显卡上生成回答后原路返回。全程不联网、不花 API 费用。支持普通问答和流式输出两种方式。
 
 ## 架构
 
 ```text
 浏览器 /docs 提问
-  → FastAPI /chat（本服务，127.0.0.1:8000）
+  → FastAPI /chat 或 /chat/stream（本服务，127.0.0.1:8000）
   → httpx 发 HTTP 请求到 127.0.0.1:11434
   → Ollama 服务 → qwen3:8b 生成回答
-  → 原路返回，浏览器看到 answer
+  → 原路返回（普通版一次返回整包，流式版一段段返回）
 ```
 
 ## 接口
 
 - `GET /`：返回问候，确认服务活着
 - `GET /health`：健康检查
-- `POST /chat`：请求体 `{"question": "用一句话介绍你自己", "top_k": 3}`，返回 `{"question": ..., "answer": ..., "model": "qwen3:8b"}`。参数格式不对由 Pydantic 自动拦截并返回 422；`top_k` 是为后续 RAG 检索预留的参数，当前尚未生效。
+- `POST /chat`：请求体 `{"question": "用一句话介绍你自己", "top_k": 3}`，等模型全部生成完后一次返回 `{"question": ..., "answer": ..., "model": "qwen3:8b"}`。参数格式不对由 Pydantic 自动拦截并返回 422；`top_k` 是为后续 RAG 检索预留的参数，当前尚未生效。
+- `POST /chat/stream`：流式版。payload 里 `stream: True` 让 Ollama 逐行发 JSON，服务端用 `httpx` 的 `client.stream` + `aiter_lines()` 一行行接、只把文字 `yield` 出去，FastAPI 用 `StreamingResponse` 一段段发给客户端，不等全部生成完。
 
 ## 运行
 
@@ -29,13 +30,23 @@ uvicorn main:app --reload
 
 然后打开 http://127.0.0.1:8000/docs ，对 `/chat` 点 Try it out 提问。
 
+验证流式效果（新开一个终端）：
+
+```powershell
+python test_stream.py
+```
+
+它量出收到的小段数、第一个字等待时间和全部说完时间。实测（RTX 4060，热机后）：56 小段、首字 0.66 秒 / 全部 2.09 秒；62 小段、首字 0.57 秒 / 全部 2.17 秒。首字明显快于说完，就是流式生效。第一次跑模型要加载进显存，首字会慢很多，跑两次以第二次为准。
+
 ## 踩过的坑
 
 - httpx 默认读系统代理，连 127.0.0.1 也可能被绕进代理，返回空的 502。调本机服务时给 `httpx.AsyncClient` 加 `trust_env=False` 直连。
 - 模型名必须一字不差：`qwen3:8b`，冒号两边不能有空格。
-- 错误处理分开报：连不上 Ollama 返回 503，Ollama 返回错误返回 502，排查时一眼知道哪一环断了。
+- 错误处理分开报：连不上 Ollama 返回 503，Ollama 返回错误返回 502，排查时一眼知道哪一环断了。流式版一旦开始发状态码已定为 200，错误只能写成文字混在流里。
+- `StreamingResponse(gen(), ...)` 传的是 `gen()` 生成器对象，不是 `gen` 函数本身；传函数会报 `TypeError: 'function' object is not iterable`。
+- payload 里 `"content": req.question` 不能加引号，加了引号模型收到的是字面字符串 `req.question`，会回英文说消息不完整。引号里是死文字，不加引号才是变量。
+- import 拼写：`from fastapi.responses import StreamingResponse`，是复数 `responses`，少个 s 就报 `ModuleNotFoundError`。
 
 ## 下一步
 
-- 流式输出（回答逐字返回）
-- RAG：文档切分、向量检索，让模型照着课程资料回答
+- RAG：文档切分、向量检索（`top_k` 生效），让模型照着课程资料回答，回答仍走流式输出

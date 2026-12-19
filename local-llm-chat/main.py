@@ -1,6 +1,9 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+import json
+
 import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 app = FastAPI()
 
@@ -49,3 +52,37 @@ async def chat(req: ChatRequest):
         "answer": data["message"]["content"],
         "model": "qwen3:8b",
     }
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    payload = {
+        "model": "qwen3:8b",
+        "messages": [{"role": "user", "content": req.question}],
+        "stream": True,  # 让 Ollama 一段段发，不要攒齐
+        "think": False,
+    }
+
+    async def gen():
+        # async def + yield = 异步生成器：吐一段、暂停、等下一次再继续
+        try:
+            async with httpx.AsyncClient(
+                timeout=120, trust_env=False
+            ) as client:
+                async with client.stream(
+                    "POST", "http://127.0.0.1:11434/api/chat", json=payload
+                ) as resp:
+                    if resp.status_code != 200:
+                        yield f"[Ollama 返回 {resp.status_code}]"
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line:
+                            continue
+                        data = json.loads(line)
+                        yield data["message"]["content"]
+        except httpx.ConnectError:
+            # 流式一旦开始发，状态码已定为 200，错误只能写成文字混在流里
+            yield "[连不上 Ollama，先确认它在运行]"
+
+    # 传 gen() 生成器对象，不是 gen 函数本身
+    return StreamingResponse(gen(), media_type="text/plain; charset=utf-8")
