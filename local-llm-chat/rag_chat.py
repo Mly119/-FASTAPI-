@@ -1,13 +1,9 @@
-"""RAG 完整链路演示：切分 -> 向量化 -> 检索 -> 拼提示词 -> 流式回答。
-
-向量化是玩具版（两字片段哈希，只看字面重叠），先把整条链跑通；
-下一步换真 embedding 模型 bge-m3 时，只替换 embed() 一个函数。
-"""
-import hashlib
+"""RAG 完整链路：切分 -> 向量化(bge-m3 真语义) -> 检索 -> 拼提示词 -> 流式回答。"""
 import json
-import math
 
 import httpx
+
+OLLAMA = "http://127.0.0.1:11434"
 
 # ---------- 第 1 步：文档切分 ----------
 def split_text(text: str, chunk_size: int = 60, overlap: int = 12) -> list[str]:
@@ -20,20 +16,19 @@ def split_text(text: str, chunk_size: int = 60, overlap: int = 12) -> list[str]:
             break
     return chunks
 
-# ---------- 第 2 步：向量化（玩具版） ----------
-DIM = 128
-
+# ---------- 第 2 步：向量化（bge-m3 真语义向量） ----------
 def embed(text: str) -> list[float]:
-    """把文字变成 128 维向量。玩具版只看字面，真模型才懂语义。"""
-    vec = [0.0] * DIM
-    for i in range(len(text) - 1):
-        bigram = text[i:i + 2]
-        idx = int(hashlib.md5(bigram.encode()).hexdigest(), 16) % DIM
-        vec[idx] += 1.0
-    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
-    return [x / norm for x in vec]
+    """调本机 Ollama 的 bge-m3，把文字变成 1024 维语义向量。"""
+    resp = httpx.post(
+        f"{OLLAMA}/api/embed",
+        json={"model": "bge-m3", "input": text},
+        timeout=60, trust_env=False,
+    )
+    resp.raise_for_status()
+    return resp.json()["embeddings"][0]
 
 def cosine(a: list[float], b: list[float]) -> float:
+    # bge-m3 返回的向量已归一化，点积就是余弦相似度
     return sum(x * y for x, y in zip(a, b))
 
 # ---------- 第 3 步：检索 top_k ----------
@@ -62,7 +57,7 @@ def stream_answer(prompt: str):
     }
     try:
         with httpx.stream(
-            "POST", "http://127.0.0.1:11434/api/chat",
+            "POST", f"{OLLAMA}/api/chat",
             json=payload, timeout=120, trust_env=False,
         ) as resp:
             for line in resp.iter_lines():
@@ -75,7 +70,6 @@ def stream_answer(prompt: str):
     print()
 
 if __name__ == "__main__":
-    # 资料：先用天津介绍当演示文档，以后换成你的课程资料
     document = (
         "天津是华北的港口城市，海河穿城而过。"
         "煎饼果子是天津的招牌早餐，绿豆面摊的饼皮裹着油条或薄脆。"
@@ -85,11 +79,12 @@ if __name__ == "__main__":
     )
     chunks = split_text(document)
     chunk_vecs = [embed(c) for c in chunks]   # 建库：切分 + 向量化
-    print(f"资料切成 {len(chunks)} 块，已向量化。\n")
+    print(f"资料切成 {len(chunks)} 块，已向量化（维度 {len(chunk_vecs[0])}）。\n")
 
-    question = "天津有什么好吃的早餐"
+    # 故意用字面对不上的问法，验证语义检索
+    question = "天津早上吃啥"
     hits = retrieve(question, chunks, chunk_vecs, top_k=2)
-    print("检索到的资料：")
+    print(f"问题：{question}\n检索到的资料：")
     for chunk, score in hits:
         print(f"  [{score}] {chunk}")
     print("\n模型回答：")
