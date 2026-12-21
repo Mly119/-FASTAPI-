@@ -78,3 +78,7 @@ ollama pull bge-m3
 ```powershell
 python rag_course.py
 ```
+
+## RAG 接进 FastAPI（main.py 新增 /rag、/rag/stream）
+
+`top_k` 占位参数正式生效：请求写几就捞几块资料。建库懒加载只做一次（读 course.txt、按段落切块、bge-m3 向量化存内存）。`/rag` 返回 answer + sources 出处与分数；`/rag/stream` 先发出处再流式发回答。实测（2026-12-21）：/docs 问「分组之后再过滤用哪个词」top_k=2，200，answer=HAVING，sources 两条第一为 SQL 块 0.516。浏览器 -> FastAPI -> bge-m3 检索 -> qwen3 回答全链闭环，离线可用。
